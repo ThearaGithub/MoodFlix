@@ -3,3 +3,4 @@ pandas
 numpy
 certifi
 beautifulsoup4
+supabase

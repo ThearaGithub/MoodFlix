@@ -20,7 +20,7 @@ from src.model import (
     taste_match,
     taste_scores,
 )
-from src import vision
+from src import store, vision
 from src.mood import MOOD_EMOJI, MOOD_GENRES
 from src.recommender import recommend
 from src.ui import (
@@ -55,6 +55,10 @@ def go_to(page_name):
 
 if "nav" not in st.session_state:
     st.session_state.nav = "Home"
+if "user" not in st.session_state:
+    st.session_state.user = None
+if "account_notice" not in st.session_state:
+    st.session_state.account_notice = None
 if "liked" not in st.session_state:
     st.session_state.liked = []
 if "disliked" not in st.session_state:
@@ -245,6 +249,153 @@ def may_like_picks(n=6, seed_movie_id=None):
 def add_to_watchlist(movie_id):
     if movie_id not in st.session_state.watchlist:
         st.session_state.watchlist.append(movie_id)
+    persist_action(movie_id, store.ACTION_WATCHLIST)
+
+
+def signed_in():
+    return st.session_state.get("user")
+
+
+def _notice(message):
+    st.session_state.account_notice = message
+
+
+def persist_action(movie_id, action):
+    """Write one action to Supabase when signed in; guests stay local."""
+    user = signed_in()
+    if not user:
+        return
+    try:
+        store.save_action(user["id"], movie_id, action)
+        st.session_state.account_notice = None
+    except Exception:
+        _notice(
+            "Could not save to Supabase. Run `supabase/schema.sql` in the "
+            "Supabase SQL Editor, then try again."
+        )
+
+
+def forget_action(movie_id, action):
+    user = signed_in()
+    if not user:
+        return
+    try:
+        store.delete_action(user["id"], movie_id, action)
+    except Exception:
+        _notice("Could not update Supabase. Your local change was kept.")
+
+
+def apply_progress(progress):
+    st.session_state.liked = progress["likes"]
+    st.session_state.disliked = progress["passes"]
+    st.session_state.watchlist = progress["watchlist"]
+    st.session_state.queue = []
+    st.session_state.seen = []
+    st.session_state.details_movie_id = None
+
+
+def load_saved_progress():
+    user = signed_in()
+    if not user:
+        return
+    try:
+        apply_progress(store.load_progress(user["id"]))
+        st.session_state.account_notice = None
+    except Exception:
+        _notice(
+            "Signed in, but saved lists could not be loaded. Run "
+            "`supabase/schema.sql` in the Supabase SQL Editor."
+        )
+
+
+def clear_saved(action):
+    user = signed_in()
+    if not user:
+        return
+    try:
+        store.clear_action(user["id"], action)
+    except Exception:
+        _notice("Could not reset that list in Supabase.")
+
+
+def _do_sign_in(email, password):
+    if not email.strip() or not password:
+        st.error("Enter your email and password.")
+        return
+    try:
+        store.sign_in(email.strip(), password)
+    except Exception as exc:
+        st.error(f"Sign in failed: {exc}")
+        return
+    st.session_state.account_notice = None
+    load_saved_progress()
+    st.rerun()
+
+
+def _do_sign_up(email, password):
+    if not email.strip() or not password:
+        st.error("Enter an email and a password.")
+        return
+    if len(password) < 6:
+        st.error("Use a password with at least 6 characters.")
+        return
+    try:
+        signed_up = store.sign_up(email.strip(), password)
+    except Exception as exc:
+        st.error(f"Could not create the account: {exc}")
+        return
+    if signed_up:
+        st.session_state.account_notice = None
+        load_saved_progress()
+        st.rerun()
+    else:
+        st.info("Check your email to confirm the account, then sign in.")
+
+
+def render_account():
+    """Sidebar sign-in / sign-out, with guest mode as the default."""
+    if st.session_state.account_notice:
+        st.warning(st.session_state.account_notice)
+
+    user = signed_in()
+    if user:
+        st.caption(f"Signed in as **{user['email']}**")
+        st.caption("Likes and watchlist are saved to this account.")
+        if st.button("Sign out", key="sign_out", width="stretch"):
+            store.sign_out()
+            st.session_state.user = None
+            st.session_state.liked = []
+            st.session_state.disliked = []
+            st.session_state.watchlist = []
+            st.session_state.queue = []
+            st.session_state.seen = []
+            st.session_state.account_notice = None
+            st.rerun()
+        return
+
+    if not store.is_configured():
+        st.caption("Guest mode - lists reset when the session ends.")
+        return
+
+    with st.expander("Sign in to save your lists"):
+        email = st.text_input("Email", key="auth_email")
+        password = st.text_input(
+            "Password", type="password", key="auth_password"
+        )
+        sign_in_col, sign_up_col = st.columns(2)
+        if sign_in_col.button(
+            "Sign in", key="auth_sign_in", width="stretch"
+        ):
+            _do_sign_in(email, password)
+        if sign_up_col.button(
+            "Create", key="auth_sign_up", width="stretch"
+        ):
+            _do_sign_up(email, password)
+        st.caption(
+            "Guest mode: lists reset when the session ends. "
+            "Never reuse a real password here."
+        )
+
 
 
 def refresh_queue():
@@ -416,6 +567,8 @@ with st.sidebar:
     st.divider()
     st.metric("Liked", len(st.session_state.liked))
     st.metric("Watchlist", len(st.session_state.watchlist))
+    st.divider()
+    render_account()
 
 page = st.session_state.nav
 
@@ -546,6 +699,7 @@ elif page == "Discover":
             st.session_state.disliked = []
             st.session_state.seen = []
             st.session_state.queue = []
+            clear_saved(store.ACTION_PASS)
             st.rerun()
     else:
         current_id = st.session_state.queue[0]
@@ -565,6 +719,7 @@ elif page == "Discover":
             if st.button("👍 Like", width="stretch"):
                 if current_id not in st.session_state.liked:
                     st.session_state.liked.append(current_id)
+                persist_action(current_id, store.ACTION_LIKE)
                 add_to_watchlist(current_id)
                 st.session_state.queue.pop(0)
                 st.rerun()
@@ -572,6 +727,7 @@ elif page == "Discover":
             if st.button("👎 Pass", width="stretch"):
                 if current_id not in st.session_state.disliked:
                     st.session_state.disliked.append(current_id)
+                persist_action(current_id, store.ACTION_PASS)
                 st.session_state.queue.pop(0)
                 st.rerun()
         with refresh_col:
@@ -700,6 +856,8 @@ elif page == "Watchlist":
                 for movie_id in st.session_state.watchlist
                 if movie_id not in remove_ids
             ]
+            for movie_id in remove_ids:
+                forget_action(movie_id, store.ACTION_WATCHLIST)
             st.rerun()
 
 elif page == "Insights":
@@ -872,8 +1030,9 @@ elif page == "About":
 
     st.subheader("Ethics")
     st.info(
-        "Recommendations are suggestions, not judgments. The app does not collect "
-        "personal data; likes and watchlists live only in your current session."
+        "Recommendations are suggestions, not judgments. Guest mode keeps likes "
+        "and watchlists in the current session only. If you create an account, "
+        "only your email and movie ids are stored, and only you can read them."
     )
     st.caption(
         "Optional camera mood detection reads a single photo on this machine "

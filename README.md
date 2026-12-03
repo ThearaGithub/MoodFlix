@@ -22,7 +22,7 @@ MoodFlix learns from the movies you like, blends content similarity, rating qual
 - Watchlist with CSV export
 - TMDB movie posters with a graceful fallback
 - Model insights and catalog statistics
-- Session-only preferences (no accounts, no tracking)
+- Optional email account that saves likes and watchlist to Supabase; guest mode keeps everything in the session
 
 ## Preview
 
@@ -101,6 +101,22 @@ The MovieLens data is included. To re-download it:
 ```bash
 python scripts/download_data.py
 ```
+
+### Accounts (optional)
+
+Guest mode works with no setup. To let people keep their likes and watchlist
+across sessions, create a free Supabase project and run
+`supabase/schema.sql` in its SQL Editor, then add the project URL and the
+publishable/anon key to `.streamlit/secrets.toml`:
+
+```toml
+SUPABASE_URL = "https://your-project.supabase.co"
+SUPABASE_ANON_KEY = "sb_publishable_..."
+```
+
+The app never needs the `service_role` key. Row-level security in the schema
+means each signed-in user can only read and write their own rows. Without
+these values the app stays in guest mode and everything still works.
 
 Poster data is optional. To generate the cached TMDB posters, copy
 `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, add your TMDB
@@ -317,6 +333,5 @@ Streaming availability is provided by JustWatch through TMDB.
 ## Roadmap
 
 - Optional webcam mood detection with a manual fallback
-- User accounts and SQLite persistence
 - Precision@k and RMSE evaluation dashboard
-- Deployment
+- Live deployment
