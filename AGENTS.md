@@ -7,7 +7,8 @@
 - Health check: `(Invoke-WebRequest http://localhost:8501/_stcore/health).Content` must return `ok`. Reuse a healthy server on 8501; restart after changing `src/` because imported modules stay cached.
 - There is no test suite, linter, or typechecker. Syntax-check with `python -m compileall -q app.py src scripts`.
 - UI regression checks use `streamlit.testing.v1.AppTest`. It cannot validate CSS overlays, real dialogs, video embeds, or the webcam; verify those in a browser.
-- Regenerate model metrics with `python scripts/evaluate_model.py`. Keep its output, the Insights page, and the README table in sync.
+- `AppTest.from_file()` resolves relative paths against the calling script, so a temp test must pass the absolute `app.py` path. Sign-in tests need real Supabase secrets and a throwaway account.
+- Regenerate model metrics with `python scripts/evaluate_model.py`. It prints the numbers and writes gitignored `data/model_metrics.json`; the app never reads that file (Insights uses `model_metrics()` from the trained model). Keep its output and the README table in sync.
 
 ## Architecture
 
@@ -17,19 +18,18 @@
 - `src/model.py` trains a biased 20-factor SVD on `ratings.csv`, caches it, and supplies `personal_scores`; `_collaborative_scores()` is the fallback. `predicted_rating()` is a soft estimate (about 0.8 stars of error), so keep that caveat.
 - Do not rank by latent taste alone: it ignores quality and loses to popularity. User-facing picks go through `ranking_scores()`, not `taste_scores()`.
 - `src/ui.py` owns all custom CSS and HTML components. `src/extras.py` owns trailers, cast, plot, and watch providers. `src/vision.py` is optional camera support.
-- `src/store.py` optionally syncs likes, passes, and watchlist to Supabase. It must never raise at import or block guest mode: no package, no secrets, or a missing table degrades to session-only state.
-- Accounts are per-browser-session (`session_state.user` plus the Supabase client in `session_state`). Signing out clears local likes/watchlist; re-signing in reloads them from Postgres. There is no profile table and no admin role.
+- `src/store.py` optionally syncs likes, passes, and watchlist to Supabase. Guest mode is the default; a missing package, secrets, or table must degrade to session-only state, never an error. There is no profile table and no admin role.
 
 ## Persistence (Supabase, optional)
 
-- One table: `public.movie_actions(user_id uuid, movie_id int, action text, created_at)`, primary key `(user_id, movie_id, action)` with `action in ('like','pass','watchlist')`. SQL lives in `supabase/schema.sql` and is safe to re-run.
-- RLS policies compare `auth.uid() = user_id` for select/insert/update/delete, and the table is granted only to `authenticated`. Do not add anon policies.
-- The publishable/anon key can read/write rows but **cannot create tables**. Schema changes need the Supabase SQL Editor (or a service-role/database connection) — never ship the service-role key in the app.
-- Writes are fire-and-forget via `store.save_action()` / `delete_action()`; failures set `session_state.account_notice` and keep the local change. Don't let a Supabase error break Like/Pass.
-- `project URL` and `SUPABASE_ANON_KEY` come from `.streamlit/secrets.toml` or the environment. Both are required; `store.is_configured()` hides the sign-in form otherwise.
-- Email/password auth only. Keep email confirmation disabled for demos; otherwise `sign_up()` returns no session and the UI asks the user to confirm.
-- New Supabase keys start with `sb_publishable_`; the Python client accepts them as the anon key. `service_role` keys must stay out of the repo and chat.
-- PostgreSQL on Supabase persists across Streamlit Cloud restarts; do not swap in SQLite for deployment.
+- One table: `public.movie_actions(user_id uuid, movie_id int, action text, created_at)`, primary key `(user_id, movie_id, action)`, `action in ('like','pass','watchlist')`. `supabase/schema.sql` is safe to re-run.
+- RLS policies compare `auth.uid() = user_id` for select/insert/update/delete and are scoped to `authenticated`; anon has no policy and reads nothing. Do not add anon policies.
+- The publishable/anon key (`sb_publishable_...`) can read/write rows but **cannot create tables**. Schema changes need the SQL Editor or a service-role/database connection; never ship the service-role key.
+- Secrets are `SUPABASE_URL` + `SUPABASE_ANON_KEY` (or env vars). Both are required; `store.is_configured()` hides the form otherwise. Deployment needs only these — the DB password and pooler URI are for schema work.
+- `store.py` has no UI. `app.py` wraps it in `persist_action()`, `forget_action()`, and `clear_saved()`; failures set `session_state.account_notice` and keep the local change. Don't let a Supabase error break Like/Pass.
+- Login lives in `session_state`: a browser refresh or new server session signs the user out, and the next sign-in reloads lists. Surviving refreshes would need a cookie, which is out of scope.
+- Email/password auth only. Keep email confirmation off for demos; otherwise `sign_up()` returns no session and the UI asks the user to confirm.
+- Supabase Postgres survives Streamlit Cloud restarts; do not swap in SQLite for deployment.
 
 ## Data and caches
 
