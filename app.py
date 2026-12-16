@@ -20,7 +20,7 @@ from src.model import (
     taste_match,
     taste_scores,
 )
-from src import store, vision
+from src import db, store, vision
 from src.mood import MOOD_EMOJI, MOOD_GENRES
 from src.recommender import recommend
 from src.ui import (
@@ -45,18 +45,30 @@ st.set_page_config(
 )
 inject_css()
 
-PAGES = ["Home", "Discover", "Search", "Watchlist", "Insights", "About"]
+PAGES = ["Home", "Discover", "Search", "My Movies", "Insights", "About"]
 TEAM = ["Khon Sotheara", "Cheang Youpheng", "Chea Sela", "Khann Udomvirak"]
+ACCOUNT_STATE_KEYS = ("liked", "disliked", "watchlist", "seen")
 
 
 def go_to(page_name):
     st.session_state.nav = page_name
 
 
+def go_to_mood(mood):
+    """Jump from a Home mood shortcut into Discover with that mood selected."""
+    st.session_state.mood = mood
+    st.session_state.queue = []
+    st.session_state.nav = "Discover"
+
+
 if "nav" not in st.session_state:
     st.session_state.nav = "Home"
 if "user" not in st.session_state:
     st.session_state.user = None
+if "user_id" not in st.session_state:
+    st.session_state.user_id = None
+if "username" not in st.session_state:
+    st.session_state.username = None
 if "account_notice" not in st.session_state:
     st.session_state.account_notice = None
 if "liked" not in st.session_state:
@@ -113,6 +125,19 @@ warm_model()
 def movie_by_id(movie_id):
     match = catalog[catalog["movieId"] == movie_id]
     return match.iloc[0] if not match.empty else None
+
+
+def catalog_for_ids(movie_ids, newest_first=False):
+    """Catalog rows for a saved id list, preserving (or reversing) order."""
+    unique = [int(movie_id) for movie_id in dict.fromkeys(movie_ids)]
+    if newest_first:
+        unique.reverse()
+    if not unique:
+        return catalog.iloc[0:0]
+    order = {movie_id: position for position, movie_id in enumerate(unique)}
+    subset = catalog[catalog["movieId"].isin(unique)].copy()
+    subset["_order"] = subset["movieId"].map(order)
+    return subset.sort_values("_order").drop(columns="_order")
 
 
 def movie_extras_args(movie):
@@ -183,6 +208,36 @@ def model_bar_chart(values, axis_title, zero, highlight):
     return (bars + labels).properties(height=260)
 
 
+def themed_count_chart(
+    frame, x_field, y_field, x_title, y_title, angle=0, height=300
+):
+    """Red-themed Altair bar chart for the Insights catalog distributions."""
+    base = alt.Chart(frame).encode(
+        x=alt.X(
+            f"{x_field}:N",
+            title=x_title,
+            sort=None,
+            axis=alt.Axis(labelAngle=angle),
+        ),
+        y=alt.Y(f"{y_field}:Q", title=y_title),
+    )
+    bars = base.mark_bar(
+        cornerRadiusTopLeft=4,
+        cornerRadiusTopRight=4,
+        color="#e50914",
+        opacity=0.86,
+    ).encode(
+        tooltip=[
+            alt.Tooltip(f"{x_field}:N", title=x_title or x_field),
+            alt.Tooltip(f"{y_field}:Q", title=y_title, format=","),
+        ]
+    )
+    labels = base.mark_text(dy=-8, color="#f5f5f5", fontSize=10).encode(
+        text=alt.Text(f"{y_field}:Q", format=",")
+    )
+    return (bars + labels).properties(height=height)
+
+
 def model_scatter_chart(actual, predicted, limit=2000):
     """Held-out ratings against the model's guesses, with a perfect-fit line."""
     frame = pd.DataFrame({"actual": actual, "predicted": predicted})
@@ -247,13 +302,85 @@ def may_like_picks(n=6, seed_movie_id=None):
 
 
 def add_to_watchlist(movie_id):
+    movie_id = int(movie_id)
     if movie_id not in st.session_state.watchlist:
         st.session_state.watchlist.append(movie_id)
     persist_action(movie_id, store.ACTION_WATCHLIST)
+    save_session_account()
+
+
+def remove_from_watchlist(movie_id):
+    movie_id = int(movie_id)
+    st.session_state.watchlist = [
+        value for value in st.session_state.watchlist if value != movie_id
+    ]
+    forget_action(movie_id, store.ACTION_WATCHLIST)
+    save_session_account()
+
+
+def toggle_like(movie_id):
+    """Like/unlike a movie from the details dialog."""
+    movie_id = int(movie_id)
+    if movie_id in st.session_state.liked:
+        st.session_state.liked = [
+            value for value in st.session_state.liked if value != movie_id
+        ]
+        forget_action(movie_id, store.ACTION_LIKE)
+    else:
+        st.session_state.liked.append(movie_id)
+        st.session_state.disliked = [
+            value for value in st.session_state.disliked if value != movie_id
+        ]
+        if movie_id not in st.session_state.watchlist:
+            st.session_state.watchlist.append(movie_id)
+        if movie_id not in st.session_state.seen:
+            st.session_state.seen.append(movie_id)
+        st.session_state.queue = [
+            value for value in st.session_state.queue if value != movie_id
+        ]
+        persist_action(movie_id, store.ACTION_LIKE)
+        forget_action(movie_id, store.ACTION_PASS)
+        persist_action(movie_id, store.ACTION_WATCHLIST)
+    save_session_account()
+
+
+def toggle_dislike(movie_id):
+    """Dislike/undislike a movie from the details dialog."""
+    movie_id = int(movie_id)
+    if movie_id in st.session_state.disliked:
+        st.session_state.disliked = [
+            value for value in st.session_state.disliked if value != movie_id
+        ]
+        forget_action(movie_id, store.ACTION_PASS)
+    else:
+        st.session_state.disliked.append(movie_id)
+        st.session_state.liked = [
+            value for value in st.session_state.liked if value != movie_id
+        ]
+        st.session_state.watchlist = [
+            value for value in st.session_state.watchlist if value != movie_id
+        ]
+        if movie_id not in st.session_state.seen:
+            st.session_state.seen.append(movie_id)
+        st.session_state.queue = [
+            value for value in st.session_state.queue if value != movie_id
+        ]
+        persist_action(movie_id, store.ACTION_PASS)
+        forget_action(movie_id, store.ACTION_LIKE)
+        forget_action(movie_id, store.ACTION_WATCHLIST)
+    save_session_account()
 
 
 def signed_in():
     return st.session_state.get("user")
+
+
+def user_backend():
+    """Return ``"sqlite"`` or ``"supabase"`` for the signed-in account."""
+    user = signed_in()
+    if not user:
+        return None
+    return user.get("backend", "supabase")
 
 
 def _notice(message):
@@ -261,9 +388,9 @@ def _notice(message):
 
 
 def persist_action(movie_id, action):
-    """Write one action to Supabase when signed in; guests stay local."""
+    """Write one action to Supabase when signed in there; guests stay local."""
     user = signed_in()
-    if not user:
+    if not user or user_backend() != "supabase":
         return
     try:
         store.save_action(user["id"], movie_id, action)
@@ -277,7 +404,7 @@ def persist_action(movie_id, action):
 
 def forget_action(movie_id, action):
     user = signed_in()
-    if not user:
+    if not user or user_backend() != "supabase":
         return
     try:
         store.delete_action(user["id"], movie_id, action)
@@ -285,13 +412,39 @@ def forget_action(movie_id, action):
         _notice("Could not update Supabase. Your local change was kept.")
 
 
-def apply_progress(progress):
-    st.session_state.liked = progress["likes"]
-    st.session_state.disliked = progress["passes"]
-    st.session_state.watchlist = progress["watchlist"]
+def save_session_account():
+    """Persist all movie lists for a local SQLite account."""
+    user = signed_in()
+    if not user or user_backend() != "sqlite":
+        return
+    try:
+        db.save_user_state(
+            user["id"],
+            liked=st.session_state.liked,
+            disliked=st.session_state.disliked,
+            watchlist=st.session_state.watchlist,
+            seen=st.session_state.seen,
+        )
+    except Exception:
+        _notice("Could not save account data. Continuing with this session only.")
+
+
+def clear_movie_state():
+    for kind in ACCOUNT_STATE_KEYS:
+        st.session_state[kind] = []
     st.session_state.queue = []
-    st.session_state.seen = []
     st.session_state.details_movie_id = None
+    st.session_state.fresh_batch = False
+
+
+def apply_progress(progress):
+    st.session_state.liked = list(progress.get("likes", []))
+    st.session_state.disliked = list(progress.get("passes", []))
+    st.session_state.watchlist = list(progress.get("watchlist", []))
+    st.session_state.seen = list(progress.get("seen", []))
+    st.session_state.queue = []
+    st.session_state.details_movie_id = None
+    st.session_state.fresh_batch = False
 
 
 def load_saved_progress():
@@ -299,23 +452,45 @@ def load_saved_progress():
     if not user:
         return
     try:
-        apply_progress(store.load_progress(user["id"]))
+        if user_backend() == "sqlite":
+            state = db.get_user_state(user["id"])
+            apply_progress(
+                {
+                    "likes": state["liked"],
+                    "passes": state["disliked"],
+                    "watchlist": state["watchlist"],
+                    "seen": state["seen"],
+                }
+            )
+        else:
+            apply_progress(store.load_progress(user["id"]))
         st.session_state.account_notice = None
     except Exception:
-        _notice(
-            "Signed in, but saved lists could not be loaded. Run "
-            "`supabase/schema.sql` in the Supabase SQL Editor."
-        )
+        if user_backend() == "sqlite":
+            _notice("Could not load saved lists. Starting with an empty session.")
+        else:
+            _notice(
+                "Signed in, but saved lists could not be loaded. Run "
+                "`supabase/schema.sql` in the Supabase SQL Editor."
+            )
 
 
 def clear_saved(action):
     user = signed_in()
-    if not user:
+    if not user or user_backend() != "supabase":
         return
     try:
         store.clear_action(user["id"], action)
     except Exception:
         _notice("Could not reset that list in Supabase.")
+
+
+def _remember_user_aliases():
+    user = signed_in()
+    st.session_state.user_id = user["id"] if user else None
+    st.session_state.username = (
+        user.get("username") or user.get("email") if user else None
+    )
 
 
 def _do_sign_in(email, password):
@@ -327,6 +502,7 @@ def _do_sign_in(email, password):
     except Exception as exc:
         st.error(f"Sign in failed: {exc}")
         return
+    _remember_user_aliases()
     st.session_state.account_notice = None
     load_saved_progress()
     st.rerun()
@@ -345,11 +521,50 @@ def _do_sign_up(email, password):
         st.error(f"Could not create the account: {exc}")
         return
     if signed_up:
+        _remember_user_aliases()
         st.session_state.account_notice = None
         load_saved_progress()
         st.rerun()
     else:
         st.info("Check your email to confirm the account, then sign in.")
+
+
+def _log_in_sqlite_user(user):
+    st.session_state.user = {
+        "id": int(user["id"]),
+        "username": str(user["username"]),
+        "email": str(user["username"]),
+        "backend": "sqlite",
+    }
+    _remember_user_aliases()
+    st.session_state.account_notice = None
+    load_saved_progress()
+
+
+def sign_out_user():
+    if user_backend() == "supabase":
+        store.sign_out()
+    st.session_state.user = None
+    st.session_state.user_id = None
+    st.session_state.username = None
+    st.session_state.account_notice = None
+    clear_movie_state()
+
+
+def delete_current_account():
+    user = signed_in()
+    if not user or user_backend() != "sqlite":
+        return
+    try:
+        db.delete_user(user["id"])
+    except Exception:
+        _notice("Could not delete the account.")
+    else:
+        st.session_state.user = None
+        st.session_state.user_id = None
+        st.session_state.username = None
+        st.session_state.account_notice = None
+        clear_movie_state()
 
 
 def render_account():
@@ -359,42 +574,131 @@ def render_account():
 
     user = signed_in()
     if user:
-        st.caption(f"Signed in as **{user['email']}**")
-        st.caption("Likes and watchlist are saved to this account.")
-        if st.button("Sign out", key="sign_out", width="stretch"):
-            store.sign_out()
-            st.session_state.user = None
-            st.session_state.liked = []
-            st.session_state.disliked = []
-            st.session_state.watchlist = []
-            st.session_state.queue = []
-            st.session_state.seen = []
-            st.session_state.account_notice = None
-            st.rerun()
+        with st.container(key="mf_account"):
+            if user_backend() == "sqlite":
+                st.success(f"Logged in as {user['username']}")
+                st.caption(
+                    "Likes, passes, watchlist, and seen history are saved to "
+                    "this account in local SQLite (data/moodflix.db)."
+                )
+                st.button(
+                    "Log out",
+                    key="logout_button",
+                    on_click=sign_out_user,
+                    width="stretch",
+                )
+                with st.expander("Delete account"):
+                    st.caption(
+                        "This permanently removes the account and its saved likes, "
+                        "watchlist, and seen history from this computer."
+                    )
+                    confirm_delete = st.checkbox(
+                        "I understand this cannot be undone",
+                        key="confirm_delete_account",
+                    )
+                    st.button(
+                        "Delete my account",
+                        key="delete_account_button",
+                        on_click=delete_current_account,
+                        disabled=not confirm_delete,
+                        width="stretch",
+                    )
+            else:
+                st.caption(f"Signed in as **{user['email']}**")
+                st.caption(
+                    "Likes and watchlist are saved to this account in Supabase."
+                )
+                st.button(
+                    "Sign out",
+                    key="sign_out",
+                    on_click=sign_out_user,
+                    width="stretch",
+                )
         return
 
-    if not store.is_configured():
-        st.caption("Guest mode - lists reset when the session ends.")
-        return
+    with st.container(key="mf_account"):
+        if store.is_configured():
+            with st.expander("Sign in to save your lists"):
+                email = st.text_input("Email", key="auth_email")
+                password = st.text_input(
+                    "Password", type="password", key="auth_password"
+                )
+                sign_in_col, sign_up_col = st.columns(2)
+                if sign_in_col.button(
+                    "Sign in", key="auth_sign_in", width="stretch"
+                ):
+                    _do_sign_in(email, password)
+                if sign_up_col.button(
+                    "Create", key="auth_sign_up", width="stretch"
+                ):
+                    _do_sign_up(email, password)
+                st.caption(
+                    "Guest mode: lists reset when the session ends. "
+                    "Never reuse a real password here."
+                )
+            return
 
-    with st.expander("Sign in to save your lists"):
-        email = st.text_input("Email", key="auth_email")
-        password = st.text_input(
-            "Password", type="password", key="auth_password"
-        )
-        sign_in_col, sign_up_col = st.columns(2)
-        if sign_in_col.button(
-            "Sign in", key="auth_sign_in", width="stretch"
-        ):
-            _do_sign_in(email, password)
-        if sign_up_col.button(
-            "Create", key="auth_sign_up", width="stretch"
-        ):
-            _do_sign_up(email, password)
         st.caption(
-            "Guest mode: lists reset when the session ends. "
-            "Never reuse a real password here."
+            "Guest mode: likes, passes, watchlist, and seen history are not saved."
         )
+        login_tab, signup_tab = st.tabs(["Log in", "Sign up"])
+        with login_tab:
+            with st.form("login_form", clear_on_submit=False):
+                login_username = st.text_input("Username", key="login_username")
+                login_password = st.text_input(
+                    "Password", type="password", key="login_password"
+                )
+                login_submitted = st.form_submit_button("Log in", width="stretch")
+            if login_submitted:
+                try:
+                    local_user = db.authenticate_user(
+                        login_username, login_password
+                    )
+                except Exception:
+                    st.error(
+                        "Account storage is unavailable (check data/ permissions). "
+                        "Guest mode still works."
+                    )
+                else:
+                    if local_user is None:
+                        st.error("Incorrect username or password.")
+                    else:
+                        _log_in_sqlite_user(local_user)
+                        st.rerun()
+        with signup_tab:
+            with st.form("signup_form", clear_on_submit=False):
+                signup_username = st.text_input(
+                    "Choose a username", key="signup_username"
+                )
+                signup_password = st.text_input(
+                    "Choose a password (6+ characters)",
+                    type="password",
+                    key="signup_password",
+                )
+                signup_confirm = st.text_input(
+                    "Confirm password", type="password", key="signup_confirm"
+                )
+                signup_submitted = st.form_submit_button(
+                    "Create account", width="stretch"
+                )
+            if signup_submitted:
+                if signup_password != signup_confirm:
+                    st.error("Passwords do not match.")
+                else:
+                    try:
+                        local_user = db.create_user(
+                            signup_username, signup_password
+                        )
+                    except ValueError as exc:
+                        st.error(str(exc))
+                    except Exception:
+                        st.error(
+                            "Could not create the account. Check that data/ is "
+                            "writable."
+                        )
+                    else:
+                        _log_in_sqlite_user(local_user)
+                        st.rerun()
 
 
 
@@ -417,10 +721,16 @@ def refresh_queue():
         personal_scores=taste_scores(catalog, st.session_state.liked),
     )
     st.session_state.queue = recommendations["movieId"].tolist()
+    save_session_account()
 
 
 def reset_queue():
     st.session_state.queue = []
+
+
+def clear_history():
+    st.session_state.seen = []
+    save_session_account()
 
 
 def set_mood(mood):
@@ -515,15 +825,52 @@ def show_movie_details():
     watch_providers_block(info.get("watch"))
 
     movie_id = int(movie["movieId"])
-    if movie_id in st.session_state.watchlist:
-        st.caption("✓ Already in your watchlist.")
-    else:
+    is_liked = movie_id in st.session_state.liked
+    is_disliked = movie_id in st.session_state.disliked
+    like_col, dislike_col, watch_col = st.columns(3)
+    with like_col:
         st.button(
-            "➕ Add to watchlist",
-            key=f"dialog_add_{movie_id}",
-            on_click=add_to_watchlist,
+            "Unlike" if is_liked else "👍 Like",
+            key=f"dialog_like_{movie_id}",
+            on_click=toggle_like,
             args=(movie_id,),
+            width="stretch",
+            help=(
+                "Remove from liked movies."
+                if is_liked
+                else "Like this movie and add it to your watchlist."
+            ),
         )
+    with dislike_col:
+        st.button(
+            "Remove dislike" if is_disliked else "👎 Dislike",
+            key=f"dialog_dislike_{movie_id}",
+            on_click=toggle_dislike,
+            args=(movie_id,),
+            width="stretch",
+            help=(
+                "Remove from disliked movies."
+                if is_disliked
+                else "Dislike this movie so it is avoided in recommendations."
+            ),
+        )
+    with watch_col:
+        if movie_id in st.session_state.watchlist:
+            st.button(
+                "Remove from watchlist",
+                key=f"dialog_remove_{movie_id}",
+                on_click=remove_from_watchlist,
+                args=(movie_id,),
+                width="stretch",
+            )
+        else:
+            st.button(
+                "➕ Add to watchlist",
+                key=f"dialog_add_{movie_id}",
+                on_click=add_to_watchlist,
+                args=(movie_id,),
+                width="stretch",
+            )
 
     picks = may_like_picks(n=4, seed_movie_id=movie_id)
     if picks is not None and not picks.empty:
@@ -565,8 +912,9 @@ with st.sidebar:
     st.caption("Mood-first movie discovery")
     st.radio("Navigate", PAGES, key="nav")
     st.divider()
-    st.metric("Liked", len(st.session_state.liked))
-    st.metric("Watchlist", len(st.session_state.watchlist))
+    metric_cols = st.columns(2)
+    metric_cols[0].metric("Liked", len(st.session_state.liked))
+    metric_cols[1].metric("Watchlist", len(st.session_state.watchlist))
     st.divider()
     render_account()
 
@@ -578,22 +926,64 @@ if page == "Home":
         "MoodFlix learns from the movies you like, blends content, rating, "
         "popularity, and collaborative signals, and serves a swipeable shortlist."
     )
-
-    col1, col2, col3, col4 = st.columns(4)
-    with col1:
-        st.metric("Movies", f"{len(catalog):,}")
-    with col2:
-        st.metric("Ratings", f"{len(ratings):,}")
-    with col3:
-        st.metric("Genres", catalog["genres"].str.get_dummies(sep="|").shape[1])
-    with col4:
-        st.metric("Users", f"{ratings['userId'].nunique():,}" if not ratings.empty else "0")
-
-    st.subheader("How it works")
-    st.write("1. Pick the mood you are in.")
-    st.write("2. Like or pass movies in the Discover deck.")
-    st.write("3. Save the winners and export your watchlist.")
     st.button("Start discovering", on_click=go_to, args=("Discover",))
+
+    st.divider()
+    st.subheader("Browse by mood")
+    st.caption(
+        "Pick how you feel for an instant recommendation deck — or open "
+        "Discover and use the camera mood check to guess your mood from a photo."
+    )
+    with st.container(key="mf_moods"):
+        mood_names = list(MOOD_GENRES.keys())
+        for start in range(0, len(mood_names), 4):
+            mood_cols = st.columns(4)
+            for column, mood_name in zip(
+                mood_cols, mood_names[start : start + 4]
+            ):
+                column.button(
+                    f"{MOOD_EMOJI[mood_name]} {mood_name}",
+                    key=f"home_mood_{mood_name}",
+                    on_click=go_to_mood,
+                    args=(mood_name,),
+                    width="stretch",
+                )
+
+    st.divider()
+    st.subheader("Trending now")
+    st.caption(
+        "The most-rated movies in the catalog. Click a poster for details, "
+        "Like, or Dislike."
+    )
+    trending = catalog.sort_values(
+        ["rating_count", "avg_rating"], ascending=False
+    ).head(6)
+    if trending.empty:
+        st.info("No movies are available in the catalog right now.")
+    else:
+        poster_grid(
+            trending,
+            on_select=open_movie_details,
+            key_prefix="trending",
+        )
+
+    st.subheader("Top rated")
+    st.caption(
+        "Highest-rated movies with at least 50 ratings. Click a poster for details."
+    )
+    top_home = (
+        catalog[catalog["rating_count"] >= 50]
+        .sort_values(["avg_rating", "rating_count"], ascending=False)
+        .head(6)
+    )
+    if top_home.empty:
+        st.info("Not enough ratings yet to rank top-rated movies.")
+    else:
+        poster_grid(
+            top_home,
+            on_select=open_movie_details,
+            key_prefix="toprated",
+        )
 
     st.divider()
     st.subheader("You may like")
@@ -610,8 +1000,8 @@ if page == "Home":
             )
         else:
             st.caption(
-                "Popular, well-rated movies to start with. Like a few in "
-                "Discover and this row becomes personal."
+                "Starter picks ranked by rating quality and popularity. Like a "
+                "few movies in Discover and this row becomes personalized."
             )
         poster_grid(
             picks,
@@ -619,6 +1009,50 @@ if page == "Home":
             key_prefix="maylike",
         )
         prefetch_picks(picks)
+
+    st.divider()
+    st.subheader("How it works")
+    step_cols = st.columns(3)
+    steps = [
+        (
+            "01",
+            "Pick your mood",
+            "Choose how you are feeling, or let the optional camera suggestion "
+            "pick a mood for you.",
+        ),
+        (
+            "02",
+            "Like or pass",
+            "Swipe through a fresh personalized deck. Liked movies move straight "
+            "to your watchlist and sharpen the model.",
+        ),
+        (
+            "03",
+            "Save your picks",
+            "Log in to keep your likes and history across visits, and export "
+            "your watchlist as a CSV.",
+        ),
+    ]
+    for column, (number, title, text) in zip(step_cols, steps):
+        with column:
+            st.markdown(
+                f'<div class="mf-step"><div class="mf-step-num">Step {number}</div>'
+                f'<div class="mf-step-title">{title}</div>'
+                f'<div class="mf-step-text">{text}</div></div>',
+                unsafe_allow_html=True,
+            )
+
+    st.divider()
+    st.subheader("Catalog snapshot")
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        st.metric("Movies", f"{len(catalog):,}")
+    with col2:
+        st.metric("Ratings", f"{len(ratings):,}")
+    with col3:
+        st.metric("Genres", catalog["genres"].str.get_dummies(sep="|").shape[1])
+    with col4:
+        st.metric("Users", f"{ratings['userId'].nunique():,}" if not ratings.empty else "0")
 
 elif page == "Discover":
     st.title("Discover")
@@ -640,19 +1074,29 @@ elif page == "Discover":
     with st.expander("📷 Detect my mood from a photo", expanded=True):
         st.caption(
             "The browser asks for camera access when this page opens, but "
-            "nothing is captured or analysed until you press Take Photo. The "
-            "photo is read on this machine to guess your expression, then "
-            "deleted — never stored or uploaded. The mood buttons above "
-            "always win."
+            "nothing is captured or analysed until you press Take Photo or "
+            "upload one. The photo is read on this machine to guess your "
+            "expression, then deleted — never stored or uploaded. The mood "
+            "buttons above always win."
         )
         if not vision.is_available():
             st.info(vision.INSTALL_HINT)
         else:
             photo = st.camera_input("Look at the camera", key="mood_photo")
-            if photo is not None:
+            uploaded = st.file_uploader(
+                "No webcam? Upload a photo instead",
+                type=["jpg", "jpeg", "png"],
+                key="mood_photo_upload",
+            )
+            st.caption(
+                "Uploaded photos are read on this machine with the same "
+                "privacy rules: analysed for a mood suggestion, then deleted."
+            )
+            image_source = photo if photo is not None else uploaded
+            if image_source is not None:
                 with st.spinner("Reading your expression…"):
                     try:
-                        suggestion = vision.suggest_mood(photo.getvalue())
+                        suggestion = vision.suggest_mood(image_source.getvalue())
                     except vision.VisionUnavailable:
                         st.info(vision.INSTALL_HINT)
                         suggestion = None
@@ -700,6 +1144,7 @@ elif page == "Discover":
             st.session_state.seen = []
             st.session_state.queue = []
             clear_saved(store.ACTION_PASS)
+            save_session_account()
             st.rerun()
     else:
         current_id = st.session_state.queue[0]
@@ -714,20 +1159,54 @@ elif page == "Discover":
             key_prefix="discover",
         )
 
+        mood_name = st.session_state.mood
+        movie_genres = set(str(movie.get("genres", "")).split("|"))
+        matched_genres = [
+            genre
+            for genre in MOOD_GENRES.get(mood_name, [])
+            if genre in movie_genres
+        ]
+        if matched_genres:
+            st.caption(
+                f"{MOOD_EMOJI[mood_name]} {mood_name} mood match · "
+                f"{', '.join(matched_genres)}"
+            )
+        else:
+            st.caption(
+                f"{MOOD_EMOJI[mood_name]} Picked for your {mood_name} mood by "
+                "the full ranking model."
+            )
+        taste = taste_match(current_id, st.session_state.liked)
+        if taste is not None:
+            taste_meter(taste, "Model taste match")
+
         like_col, pass_col, refresh_col = st.columns([1, 1, 2])
         with like_col:
             if st.button("👍 Like", width="stretch"):
                 if current_id not in st.session_state.liked:
                     st.session_state.liked.append(current_id)
+                if current_id in st.session_state.disliked:
+                    st.session_state.disliked = [
+                        value
+                        for value in st.session_state.disliked
+                        if value != current_id
+                    ]
+                    forget_action(current_id, store.ACTION_PASS)
+                if current_id not in st.session_state.seen:
+                    st.session_state.seen.append(current_id)
                 persist_action(current_id, store.ACTION_LIKE)
                 add_to_watchlist(current_id)
+                save_session_account()
                 st.session_state.queue.pop(0)
                 st.rerun()
         with pass_col:
             if st.button("👎 Pass", width="stretch"):
                 if current_id not in st.session_state.disliked:
                     st.session_state.disliked.append(current_id)
+                if current_id not in st.session_state.seen:
+                    st.session_state.seen.append(current_id)
                 persist_action(current_id, store.ACTION_PASS)
+                save_session_account()
                 st.session_state.queue.pop(0)
                 st.rerun()
         with refresh_col:
@@ -749,7 +1228,15 @@ elif page == "Search":
         "use the page buttons to browse long result lists."
     )
 
-    query = st.text_input("Search by title", placeholder="e.g. toy story")
+    search_col, sort_col = st.columns([3, 1])
+    with search_col:
+        query = st.text_input("Search by title", placeholder="e.g. toy story")
+    with sort_col:
+        sort_by = st.selectbox(
+            "Sort by",
+            ["Most popular", "Highest rated", "Newest", "Title A–Z"],
+            key="search_sort",
+        )
     all_genres = sorted(
         {
             genre
@@ -776,7 +1263,30 @@ elif page == "Search":
             )
         ]
 
-    st.write(f"{len(results):,} movies found")
+    if sort_by == "Most popular":
+        results = results.sort_values(
+            ["rating_count", "avg_rating", "title"],
+            ascending=[False, False, True],
+        )
+    elif sort_by == "Highest rated":
+        results = results.sort_values(
+            ["avg_rating", "rating_count", "title"],
+            ascending=[False, False, True],
+        )
+    elif sort_by == "Newest":
+        results = results.sort_values(
+            ["year", "rating_count", "title"],
+            ascending=[False, False, True],
+            na_position="last",
+        )
+    else:
+        results = results.assign(
+            _title_key=results["title"].str.casefold()
+        ).sort_values(["_title_key", "year"], ascending=[True, False]).drop(
+            columns="_title_key"
+        )
+
+    st.write(f"{len(results):,} movies found · sorted by {sort_by}")
 
     if results.empty:
         st.info(
@@ -787,7 +1297,7 @@ elif page == "Search":
         page_size = 24
         total_pages = max((len(results) + page_size - 1) // page_size, 1)
         search_key = (
-            f"{query.strip().lower()}|{','.join(sorted(selected_genres))}"
+            f"{query.strip().lower()}|{','.join(sorted(selected_genres))}|{sort_by}"
         )
         if st.session_state.search_key != search_key:
             st.session_state.search_key = search_key
@@ -825,40 +1335,120 @@ elif page == "Search":
                 st.session_state.search_page = page_number + 1
                 st.rerun()
 
-elif page == "Watchlist":
-    st.title("Your watchlist")
+elif page == "My Movies":
+    st.title("My movies")
+    st.caption(
+        "Your watchlist, liked movies, and viewing history in one place. "
+        "Guest activity lasts for this session; logged-in accounts keep it."
+    )
+    watchlist_tab, liked_tab, history_tab = st.tabs(
+        ["Watchlist", "Liked", "History"]
+    )
 
-    if not st.session_state.watchlist:
-        st.info("Your watchlist is empty. Like movies in Discover or add one from Search.")
-    else:
-        watchlist = catalog[
-            catalog["movieId"].isin(st.session_state.watchlist)
-        ].copy()
-        st.dataframe(
-            watchlist[["title", "genres", "year", "avg_rating", "rating_count"]],
-            width="stretch",
-            hide_index=True,
+    with watchlist_tab:
+        watchlist = catalog_for_ids(
+            st.session_state.watchlist, newest_first=True
         )
-        st.download_button(
-            "Download watchlist CSV",
-            watchlist.to_csv(index=False).encode("utf-8"),
-            "moodflix_watchlist.csv",
-            "text/csv",
-        )
+        if watchlist.empty:
+            st.info(
+                "Your watchlist is empty. Like movies in Discover or add one "
+                "from Search or a details dialog."
+            )
+        else:
+            st.caption(
+                f"{len(watchlist)} saved "
+                f"movie{'s' if len(watchlist) != 1 else ''}. "
+                "Click a poster for details."
+            )
+            poster_grid(
+                watchlist,
+                on_select=open_movie_details,
+                key_prefix="my_watchlist",
+            )
+            action_cols = st.columns([1, 2])
+            with action_cols[0]:
+                st.download_button(
+                    "Download watchlist CSV",
+                    watchlist.to_csv(index=False).encode("utf-8"),
+                    "moodflix_watchlist.csv",
+                    "text/csv",
+                )
+            with action_cols[1]:
+                with st.expander("Remove movies from watchlist"):
+                    remove_titles = st.multiselect(
+                        "Select movies",
+                        watchlist["title"].tolist(),
+                        key="remove_watchlist_titles",
+                    )
+                    if st.button(
+                        "Remove selected",
+                        key="remove_watchlist_button",
+                        disabled=not remove_titles,
+                    ):
+                        remove_ids = watchlist[
+                            watchlist["title"].isin(remove_titles)
+                        ]["movieId"].tolist()
+                        st.session_state.watchlist = [
+                            movie_id
+                            for movie_id in st.session_state.watchlist
+                            if movie_id not in remove_ids
+                        ]
+                        for movie_id in remove_ids:
+                            forget_action(movie_id, store.ACTION_WATCHLIST)
+                        save_session_account()
+                        st.rerun()
 
-        remove_titles = st.multiselect("Remove movies", watchlist["title"].tolist())
-        if st.button("Remove selected") and remove_titles:
-            remove_ids = watchlist[
-                watchlist["title"].isin(remove_titles)
-            ]["movieId"].tolist()
-            st.session_state.watchlist = [
-                movie_id
-                for movie_id in st.session_state.watchlist
-                if movie_id not in remove_ids
-            ]
-            for movie_id in remove_ids:
-                forget_action(movie_id, store.ACTION_WATCHLIST)
-            st.rerun()
+    with liked_tab:
+        liked = catalog_for_ids(st.session_state.liked, newest_first=True)
+        if liked.empty:
+            st.info(
+                "No liked movies yet. Like a movie in Discover or from a "
+                "details dialog and it will show up here along with better "
+                "recommendations."
+            )
+        else:
+            st.caption(
+                f"{len(liked)} liked "
+                f"movie{'s' if len(liked) != 1 else ''}. "
+                "Click a poster for details."
+            )
+            poster_grid(
+                liked,
+                on_select=open_movie_details,
+                key_prefix="my_liked",
+            )
+
+    with history_tab:
+        history = catalog_for_ids(st.session_state.seen, newest_first=True)
+        if history.empty:
+            st.info(
+                "No history yet. Movies you like or pass in Discover will be "
+                "recorded here."
+            )
+        else:
+            header_cols = st.columns([3, 1])
+            with header_cols[0]:
+                st.caption(
+                    f"{len(history)} movie"
+                    f"{'s' if len(history) != 1 else ''} seen. "
+                    "Click a poster for details."
+                )
+            with header_cols[1]:
+                st.button(
+                    "Clear history",
+                    key="clear_history_button",
+                    on_click=clear_history,
+                    width="stretch",
+                    help=(
+                        "Clears the viewed/liked/passed history for this guest "
+                        "session or account."
+                    ),
+                )
+            poster_grid(
+                history,
+                on_select=open_movie_details,
+                key_prefix="my_history",
+            )
 
 elif page == "Insights":
     st.title("Model insights")
@@ -883,11 +1473,45 @@ elif page == "Insights":
         st.metric("Users", f"{ratings['userId'].nunique():,}" if not ratings.empty else "0")
 
     st.subheader("Genre distribution")
-    st.bar_chart(genre_counts.head(15))
+    genre_frame = (
+        genre_counts.head(15).rename_axis("genre").reset_index(name="movies")
+    )
+    st.altair_chart(
+        themed_count_chart(
+            genre_frame,
+            "genre",
+            "movies",
+            None,
+            "Movies",
+            angle=-35,
+            height=320,
+        ),
+        width="stretch",
+    )
 
     if not ratings.empty:
         st.subheader("Rating distribution")
-        st.bar_chart(ratings["rating"].value_counts().sort_index())
+        rating_frame = (
+            ratings["rating"]
+            .value_counts()
+            .sort_index()
+            .rename_axis("rating")
+            .reset_index(name="count")
+        )
+        rating_frame["rating"] = rating_frame["rating"].map(
+            lambda value: f"{value:g}"
+        )
+        st.altair_chart(
+            themed_count_chart(
+                rating_frame,
+                "rating",
+                "count",
+                "Rating",
+                "Ratings",
+                height=260,
+            ),
+            width="stretch",
+        )
 
     st.subheader("Top rated movies (minimum 50 ratings)")
     top_rated = catalog[catalog["rating_count"] >= 50].sort_values(
@@ -947,7 +1571,7 @@ elif page == "Insights":
                     zero=False,
                     highlight="SVD model",
                 ),
-                use_container_width=True,
+                width="stretch",
             )
         with chart_cols[1]:
             st.caption(
@@ -964,7 +1588,7 @@ elif page == "Insights":
                     zero=True,
                     highlight="Model + quality",
                 ),
-                use_container_width=True,
+                width="stretch",
             )
 
         st.dataframe(
@@ -996,7 +1620,7 @@ elif page == "Insights":
             )
             st.altair_chart(
                 model_scatter_chart(holdout["actual"], holdout["predicted"]),
-                use_container_width=True,
+                width="stretch",
             )
 
         st.caption(
@@ -1031,15 +1655,17 @@ elif page == "About":
     st.subheader("Ethics")
     st.info(
         "Recommendations are suggestions, not judgments. Guest mode keeps likes "
-        "and watchlists in the current session only. If you create an account, "
-        "only your email and movie ids are stored, and only you can read them."
+        "and watchlists in the current session only. When Supabase accounts are "
+        "configured, only your email and movie ids are stored there and only you "
+        "can read them; otherwise accounts and lists stay on this computer in "
+        "data/moodflix.db with salted password hashes."
     )
     st.caption(
         "Optional camera mood detection reads a single photo on this machine "
         "to guess an expression. Access is only requested on the Discover page "
-        "and nothing is captured until you take a photo; the image is deleted "
-        "immediately, never uploaded or saved. It is a guess, not a diagnosis, "
-        "and the manual mood buttons always override it."
+        "and nothing is captured until you take a photo or upload one; the "
+        "image is deleted immediately, never uploaded or saved. It is a guess, "
+        "not a diagnosis, and the manual mood buttons always override it."
     )
 
 

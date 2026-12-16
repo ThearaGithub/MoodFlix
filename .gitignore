@@ -4,4 +4,5 @@ __pycache__/
 .streamlit/secrets.toml
 data/*.zip
 data/model_metrics.json
+data/moodflix.db
 .freebuff/

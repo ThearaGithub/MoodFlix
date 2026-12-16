@@ -8,31 +8,34 @@ MoodFlix learns from the movies you like, blends content similarity, rating qual
 
 - Netflix-style dark theme with a custom MoodFlix logo and a slowly drifting red gradient background
 - Mood-based discovery across 8 moods (Happy, Excited, Relaxed, Romantic, Thoughtful, Scared, Nostalgic, Sad)
-- Optional camera mood detection: take one photo and the app suggests a mood
+- Optional camera mood detection: take or upload one photo and the app suggests a mood
+- Home mood shortcuts, mood-match feedback on each Discover card, and a model taste-match meter
 - Swipe-style Like / Pass deck
 - Randomized recommendation batches: every new batch is sampled from the best candidates, so the same movie does not come up every time
 - No repeats within a session — movies already shown, liked, or passed are excluded from later batches
 - Content-based recommendations from genres
 - Trained latent-factor model (biased matrix factorisation / SVD) that supplies the personal match signal, evaluated on held-out ratings
 - Collaborative filtering from MovieLens ratings as the model's fallback
-- Case-insensitive search with poster grids, genre filters, and pagination
-- Click any poster or the Discover card to open a detail dialog with trailer, cast, poster, rating, genres, and tags
+- Case-insensitive search with poster grids, genre filters, sorting, and pagination
+- Like / Unlike, Dislike / Remove dislike, and Add / Remove watchlist actions inside every movie details dialog
+- Click any poster to open a detail dialog with trailer, cast, poster, rating, genres, and tags
 - Trailer playback and top-billed cast with photos
-- "Where to watch" streaming logos (stream, free, rent, buy) with JustWatch links
-- Watchlist with CSV export
+- Predicted star rating and a "Where to watch" streaming-logo row with JustWatch links
+- My Movies page with Watchlist, Liked, and History tabs, clear-history control, and watchlist CSV export
 - TMDB movie posters with a graceful fallback
-- Model insights and catalog statistics
-- Optional email account that saves likes and watchlist to Supabase; guest mode keeps everything in the session
+- Model insights, predicted-vs-actual scatter plot, and catalog statistics
+- Guest session-only preferences (nothing saved, no tracking)
+- Optional accounts: Supabase email accounts for multi-device use, or local SQLite accounts with salted password hashes when Supabase is not configured
 
 ## Preview
 
 ![MoodFlix demo: Home, Discover, the recommendation model and catalog analytics](assets/preview.gif)
 
-The loop walks through the four pages that matter: **Home** (catalog stats and the
-"You may like" row), **Discover** (mood picker, the optional camera panel, and the
-swipe card), **Model insights** (the recommendation model's measured error and
-ranking quality) and the catalog charts. Stills live in `assets/`:
-`home.png`, `discover.png`, `model.png`, `insights.png`.
+The loop walks through the four pages that matter: **Home** (mood shortcuts, trending
+and top-rated poster rows, and the "You may like" row), **Discover** (mood picker, the
+optional camera panel, and the swipe card), **Model insights** (the recommendation model's
+measured error, ranking quality, and predicted-vs-actual scatter) and the catalog charts.
+Stills live in `assets/`: `home.png`, `discover.png`, `model.png`, `insights.png`.
 
 ## Tech Stack
 
@@ -40,8 +43,10 @@ ranking quality) and the catalog charts. Stills live in `assets/`:
 - Streamlit
 - Pandas
 - NumPy
+- Altair
 - BeautifulSoup
 - MovieLens Latest Small dataset
+- Supabase (optional accounts) and SQLite via Python's standard library (local fallback)
 
 ## Project Structure
 
@@ -70,20 +75,27 @@ MoodFlix/
 │   ├── download_data.py
 │   ├── evaluate_model.py
 │   └── fetch_posters.py
+├── supabase/
+│   └── schema.sql
+├── tests/
+│   ├── test_app.py
+│   └── test_db.py
 ├── requirements-vision.txt
 └── src/
     ├── data_loader.py
+    ├── db.py
     ├── extras.py
     ├── model.py
     ├── mood.py
     ├── recommender.py
+    ├── store.py
     ├── ui.py
     └── vision.py
 ```
 
 ## Setup
 
-Create and activate a virtual environment:
+MoodFlix needs Python 3.11 or newer. Create and activate a virtual environment:
 
 ```powershell
 python -m venv .venv
@@ -104,10 +116,13 @@ python scripts/download_data.py
 
 ### Accounts (optional)
 
-Guest mode works with no setup. To let people keep their likes and watchlist
-across sessions, create a free Supabase project and run
-`supabase/schema.sql` in its SQL Editor, then add the project URL and the
-publishable/anon key to `.streamlit/secrets.toml`:
+Guest mode works with no setup: likes, passes, watchlist, and seen history stay
+in the current session only.
+
+**Supabase accounts.** To let people keep their lists across sessions and
+devices, create a free Supabase project, run `supabase/schema.sql` in its SQL
+Editor, and add the project URL and publishable/anon key to
+`.streamlit/secrets.toml`:
 
 ```toml
 SUPABASE_URL = "https://your-project.supabase.co"
@@ -115,8 +130,19 @@ SUPABASE_ANON_KEY = "sb_publishable_..."
 ```
 
 The app never needs the `service_role` key. Row-level security in the schema
-means each signed-in user can only read and write their own rows. Without
-these values the app stays in guest mode and everything still works.
+means each signed-in user can only read and write their own rows. Supabase
+Auth email/password is used for sign-up and sign-in; keep email confirmation
+off for demos, otherwise the app asks the user to confirm their email first.
+**Use Supabase for deployment** — a local SQLite file is not shared across
+Streamlit Cloud instances.
+
+**Local SQLite accounts.** When Supabase is not configured, the sidebar offers
+username/password **Log in** and **Sign up** tabs backed by Python's built-in
+`sqlite3` module. Account data lives in `data/moodflix.db` (gitignored, created
+on first use). Passwords are stored only as salted PBKDF2 hashes. Logged-in
+accounts save liked, disliked, watchlist, and seen history; **Log out** returns
+to Guest mode, and **Delete my account** removes the account and its rows.
+Guest mode never reads or writes this database.
 
 Poster data is optional. To generate the cached TMDB posters, copy
 `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, add your TMDB
@@ -137,10 +163,19 @@ to `US`; set `TMDB_WATCH_REGION` in `.streamlit/secrets.toml` or the
 environment (for example `GB`) to change it. Without a key, the dialog shows a
 JustWatch search link for the movie instead.
 
+### Checks
+
+Run the database and Streamlit UI regression tests:
+
+```bash
+python -m unittest discover -s tests -q
+python -m compileall -q app.py src scripts tests
+```
+
 Run the app:
 
 ```bash
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
 Open `http://localhost:8501`.
@@ -152,33 +187,64 @@ The look is defined in two places:
 - `.streamlit/config.toml` sets the Streamlit palette: Netflix red `#E50914`
   on a dark red-black background, dark panels, and light text.
 - `src/ui.py` injects the custom CSS: red gradient page titles, red-tinted
-  cards and posters, red buttons, red metric panels, hover effects, and the
-  logo styling.
+  cards and posters, red buttons, red metric panels, hover effects, the Home
+  mood tiles, step cards, sidebar styling, mobile swipeable poster rows, focus
+  outlines, and the logo styling.
 
 The MoodFlix logo (`assets/logo.jpe`) is shown in the sidebar and used as the
 browser tab icon.
 
+## Home rows and You May Like
+
+The **Home** page opens with **Browse by mood** shortcuts: clicking a mood jumps
+straight into Discover with that mood selected and a fresh deck. Below it are
+**Trending now** (the six most-rated movies) and **Top rated** (the six
+highest-rated movies with at least 50 ratings), both as clickable poster grids.
+There are no Like buttons under the posters; clicking a poster opens the details
+dialog, where the Like / Dislike / watchlist actions live.
+
+A "You may like" row follows: before the first like it shows six starter picks
+ranked by rating quality and popularity, and once you have liked at least one
+movie it switches to six movies combining your latent taste match and rating
+quality. A "How it works" card row and the catalog snapshot close the page.
+
+On **Discover**, each current card shows a mood-match line naming the genres
+shared with the selected mood (or notes that the full ranking model supplied the
+pick), plus a **Model taste match** meter once the session has liked movies.
+
 ## Search
 
 The Search page matches any part of a title, ignoring upper and lower case
-(`toy`, `TOY`, and `ToY` all find Toy Story). Movies can be filtered further by
-genre. Every match is displayed as a poster tile; results are paginated
+(`toy`, `TOY`, and `ToY` all find Toy Story). Movies can be filtered by genre
+and sorted by **Most popular**, **Highest rated**, **Newest**, or
+**Title A–Z**. Every match is displayed as a poster tile; results are paginated
 24 movies at a time, so even a broad query like "the" (over 3,000 matches) is
-fully browsable. Clicking any poster opens a movie-details dialog with the
-poster, rating, genres, tags, an embedded trailer, top-billed cast (with
-photos when available), a **Where to watch** row, and an **Add to watchlist**
-button.
+fully browsable. Changing the query, genre filter, or sort resets to page 1.
+Clicking any poster opens the movie-details dialog.
+
+## My Movies
+
+The **My Movies** page has three tabs:
+
+- **Watchlist** - saved poster grid, CSV download, and a remove-movies control.
+- **Liked** - every movie you liked in Discover or from a details dialog.
+- **History** - every movie you liked, passed, or had dealt from a batch, with a
+  **Clear history** button.
+
+Poster rows become swipeable horizontal strips on narrow screens, and the theme
+includes visible keyboard focus outlines. Guest activity lives in the current
+session only. Logged-in accounts persist the lists supported by their backend.
 
 ## Camera Mood Detection (optional)
 
 The Discover page has a **Detect my mood from a photo** panel. Take one photo
-with your webcam and a pre-trained facial-expression classifier
-([DeepFace](https://github.com/serengil/deepface)) guesses your expression,
-shows the confidence, and suggests a mood. You stay in control: the mood
-buttons always override the guess. The panel is open by default, so the
-browser asks for camera access when Discover loads — nothing is captured or
-analysed until you press **Take Photo**, and denying access leaves the rest of
-the page fully usable.
+with your webcam (or upload a JPG/PNG if you have no camera) and a pre-trained
+facial-expression classifier ([DeepFace](https://github.com/serengil/deepface))
+guesses your expression, shows the confidence, and suggests a mood. You stay in
+control: the mood buttons always override the guess. The panel is open by
+default, so the browser asks for camera access when Discover loads — nothing is
+captured or analysed until you press **Take Photo** or upload a photo, and
+denying access leaves the rest of the page fully usable.
 
 The camera needs the optional extras:
 
@@ -199,39 +265,38 @@ anger to Excited, fear to Scared, disgust to Thoughtful, sadness to Sad, and
 neutral to Relaxed. Romantic and Nostalgic have no facial signal, so they stay
 manual.
 
-**Privacy:** the photo is analysed on your machine, deleted immediately, and
-never uploaded or stored. Accuracy is a guess, not a diagnosis — webcam
-lighting and head angle change the result, which is why the manual picker is
-always there.
-
-## You May Like
-
-The **Home** page always shows a "You may like" row of six posters. Before your
-first like it lists popular, well-rated starters; after it, the movies with the
-best combination of your latent taste match and rating quality. Clicking a
-poster opens the same details dialog.
+**Privacy:** a captured or uploaded photo is analysed on your machine, deleted
+immediately, and never uploaded or stored. Accuracy is a guess, not a diagnosis
+— webcam lighting and head angle change the result, which is why the manual
+picker is always there.
 
 ## Movie Details and Extras
 
-The dialog shows a plot description, a red **taste-match meter** for the model
-score (once you have liked something), a **predicted rating** in stars, the
-trailer, the cast, a **Where to watch** row of streaming-provider logos, and a
-**You may like** grid of four model picks that can be clicked through to their
-own details. The predicted rating is a soft estimate — about 0.8 stars of
-average error — built from the MovieLens users who share your liked movies;
-before your first like it falls back to the movie's own rating bias.
+The dialog shows, in order: the movie card, the plot description (or a fallback
+caption), a red **taste-match meter** once likes exist, a **predicted rating**
+in stars, the trailer, the cast, a **Where to watch** row of streaming-provider
+logos, **Like / Unlike**, **Dislike / Remove dislike**, and **Add to /
+Remove from watchlist** actions side by side, and a **You may like** grid of
+four model picks that can be clicked through to their own details. Every
+section has a graceful fallback.
 
-Clicking a poster opens a dialog with the poster, a short plot description, the
-top-billed cast as photo cards, an embedded trailer, and a "You may like" row
-of four model picks. The plot and cast are cached for six hours per movie, so
-reopening the same title is instant. The trailer is searched in the background:
-the rest of the dialog is ready first, and the video appears when the search
-finishes. Cast and plot for the "You may like" posters are preloaded while the
-dialog is open, so clicking one usually opens it instantly. Clicking one of
-those picks switches the dialog to that movie and scrolls back up to its
-title; other same-movie actions, like adding to the watchlist, leave the
-dialog where it is. A floating **↑ Top** button returns to the movie title at
-any time.
+- **Like** adds the movie to Liked, Watchlist, and History, removes it from
+  Disliked and the current deck, and updates recommendations. **Unlike** removes
+  it from Liked only.
+- **Dislike** adds the movie to Disliked and History, removes it from Liked and
+  Watchlist, and avoids it in future recommendations. **Remove dislike** clears
+  only Disliked.
+- The predicted rating is a soft estimate — about 0.8 stars of average error —
+  built from the MovieLens users who share your liked movies; before your first
+  like it falls back to the movie's own rating bias.
+- Cast, plot, and watch offers are cached for six hours per movie. Cast and plot for the
+  "You may like" posters are preloaded while the dialog is open, so clicking one
+  usually opens it instantly.
+- The trailer is searched in the background: the rest of the dialog is ready
+  first, and the video appears when the search finishes. Clicking a pick
+  switches the dialog to that movie and scrolls back up to its title; other
+  same-movie actions leave the dialog where it is. A floating **↑ Top** button
+  returns to the movie title at any time.
 
 Descriptions come from TMDB when credentials exist and from the Wikipedia page
 summary otherwise. If neither is available the dialog says so instead of
@@ -259,7 +324,10 @@ The score for each candidate movie is:
 10% mood match
 ```
 
-Content similarity compares genre profiles of liked movies with the catalog. The personal match comes from a model (see below); when the model is unavailable it falls back to finding MovieLens users with similar taste based on the movies you liked.
+Content similarity compares genre profiles of liked movies with the catalog. The
+personal match comes from a model (see below); when the model is unavailable it
+falls back to finding MovieLens users with similar taste based on the movies you
+liked.
 
 ### The recommendation model
 
@@ -292,9 +360,9 @@ For rating prediction the model reaches **RMSE 0.935 / MAE 0.713**, against
 1.069 for the global-mean baseline and 0.939 for movie and user biases alone.
 The Insights page shows the same metrics, plus a predicted-vs-actual scatter of
 the held-out ratings so the model's error is visible, not just summarised.
-Ranking by latent match alone is
-worse than popularity, because it ignores whether a movie is any good — which
-is why the app blends it with the quality prior instead.
+Ranking by latent match alone is worse than popularity, because it ignores
+whether a movie is any good — which is why the app blends it with the quality
+prior instead.
 
 ### Random batches and no repeats
 
@@ -332,6 +400,5 @@ Streaming availability is provided by JustWatch through TMDB.
 
 ## Roadmap
 
-- Optional webcam mood detection with a manual fallback
-- Precision@k and RMSE evaluation dashboard
+- Account recovery / password reset
 - Live deployment

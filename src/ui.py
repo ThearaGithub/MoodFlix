@@ -21,11 +21,11 @@ def inject_css():
            body barely move the gradient at all. */
         .stApp {
             background:
-                radial-gradient(540px 540px at 50% 50%, rgba(255,45,58,.5), rgba(255,45,58,0) 72%)
+                radial-gradient(540px 540px at 50% 50%, rgba(255,45,58,.30), rgba(255,45,58,0) 72%)
                     no-repeat fixed 0px 0px / 980px 980px,
-                radial-gradient(460px 460px at 50% 50%, rgba(229,9,20,.42), rgba(229,9,20,0) 72%)
+                radial-gradient(460px 460px at 50% 50%, rgba(229,9,20,.24), rgba(229,9,20,0) 72%)
                     no-repeat fixed calc(100% - 120px) 40px / 860px 860px,
-                radial-gradient(1100px 620px at 8% -10%, rgba(229,9,20,.34), transparent 64%)
+                radial-gradient(1100px 620px at 8% -10%, rgba(229,9,20,.20), transparent 64%)
                     no-repeat fixed 0px 0px / 100% 100%,
                 linear-gradient(180deg, #170406 0%, #0d0203 45%, #080101 100%) fixed;
             animation: mf-drift 24s ease-in-out infinite alternate;
@@ -520,6 +520,146 @@ def inject_css():
         [data-testid="stCameraInput"] video,
         [data-testid="stCameraInput"] img {
             transform: scaleX(-1);
+        }
+
+        .mf-step {
+            background: linear-gradient(160deg, rgba(229,9,20,.10), #170709);
+            border: 1px solid rgba(229,9,20,.25);
+            border-radius: 14px;
+            padding: 18px 20px;
+            height: 100%;
+            transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease;
+        }
+
+        .mf-step:hover {
+            transform: translateY(-2px);
+            border-color: rgba(229,9,20,.65);
+            box-shadow: 0 16px 36px rgba(229,9,20,.18);
+        }
+
+        .mf-step-num {
+            color: #ff4d57;
+            font-weight: 900;
+            font-size: .75rem;
+            letter-spacing: .18em;
+            text-transform: uppercase;
+            margin-bottom: 6px;
+        }
+
+        .mf-step-title {
+            color: #ffffff;
+            font-weight: 800;
+            font-size: 1.05rem;
+            margin-bottom: 4px;
+        }
+
+        .mf-step-text {
+            color: #c49fa2;
+            font-size: .9rem;
+            line-height: 1.5;
+        }
+
+        /* Sidebar: compact metrics, pill-like navigation and account card */
+        [data-testid="stSidebar"] [data-testid="stMetric"] {
+            padding: 10px 12px;
+        }
+
+        [data-testid="stSidebar"] [data-testid="stMetricValue"] p {
+            font-size: 24px;
+        }
+
+        [data-testid="stSidebar"] [data-testid="stMetricLabel"] p {
+            font-size: 12px;
+        }
+
+        [data-testid="stSidebar"] [role="radiogroup"] label {
+            padding: 7px 10px;
+            border-radius: 9px;
+            border: 1px solid transparent;
+            margin-bottom: 3px;
+            transition: background .15s ease, border-color .15s ease;
+        }
+
+        [data-testid="stSidebar"] [role="radiogroup"] label:hover {
+            background: rgba(229,9,20,.12);
+            border-color: rgba(229,9,20,.28);
+        }
+
+        [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {
+            background: rgba(229,9,20,.18);
+            border-color: rgba(229,9,20,.55);
+        }
+
+        [class*="st-key-mf_account"] {
+            background: linear-gradient(160deg, rgba(229,9,20,.10), #150708);
+            border: 1px solid rgba(229,9,20,.28);
+            border-radius: 12px;
+            padding: 12px 12px 8px;
+            margin-top: 6px;
+        }
+
+        [data-testid="stSidebar"] [data-baseweb="tab-list"] {
+            gap: 6px;
+        }
+
+        [data-testid="stSidebar"] [data-baseweb="tab"] {
+            padding: 6px 8px;
+            font-size: .85rem;
+        }
+
+        /* Home mood shortcuts */
+        [class*="st-key-mf_moods"] button {
+            min-height: 48px;
+            background: linear-gradient(150deg, rgba(229,9,20,.32), #1e070a);
+            border: 1px solid rgba(229,9,20,.42);
+            border-radius: 12px;
+            padding: 10px 8px;
+            font-size: .92rem;
+            transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease;
+        }
+
+        [class*="st-key-mf_moods"] button:hover {
+            border-color: #ff4d57;
+            transform: translateY(-2px);
+            box-shadow: 0 12px 28px rgba(229,9,20,.32);
+        }
+
+        button:focus-visible,
+        input:focus-visible,
+        select:focus-visible,
+        [role="button"]:focus-visible {
+            outline: 2px solid #ff5c66 !important;
+            outline-offset: 2px;
+        }
+
+        @media (max-width: 700px) {
+            [data-testid="stMain"] h1 {
+                font-size: 1.8rem !important;
+            }
+
+            .mf-title {
+                font-size: 1.7rem;
+            }
+
+            [class*="st-key-mf_moods"] button {
+                font-size: .8rem;
+                padding: 8px 4px;
+            }
+
+            /* Poster rows become swipeable horizontal strips on phones. */
+            [data-testid="stHorizontalBlock"]:has(.mf-tile) {
+                flex-wrap: nowrap;
+                overflow-x: auto;
+                gap: 10px;
+                padding-bottom: 8px;
+                scroll-snap-type: x proximity;
+            }
+
+            [data-testid="stHorizontalBlock"]:has(.mf-tile) > [data-testid="stColumn"] {
+                flex: 0 0 148px;
+                min-width: 148px;
+                scroll-snap-align: start;
+            }
         }
 
         /* Invisible click layer: the whole poster acts as a button */
