@@ -20,7 +20,7 @@ from src.model import (
     taste_match,
     taste_scores,
 )
-from src import db, store, vision
+from src import store, vision
 from src.mood import MOOD_EMOJI, MOOD_GENRES
 from src.recommender import recommend
 from src.ui import (
@@ -63,6 +63,8 @@ def go_to_mood(mood):
 
 if "nav" not in st.session_state:
     st.session_state.nav = "Home"
+if "auth_prompt" not in st.session_state:
+    st.session_state.auth_prompt = False
 if "user" not in st.session_state:
     st.session_state.user = None
 if "user_id" not in st.session_state:
@@ -302,24 +304,28 @@ def may_like_picks(n=6, seed_movie_id=None):
 
 
 def add_to_watchlist(movie_id):
+    if not require_sign_in():
+        return
     movie_id = int(movie_id)
     if movie_id not in st.session_state.watchlist:
         st.session_state.watchlist.append(movie_id)
     persist_action(movie_id, store.ACTION_WATCHLIST)
-    save_session_account()
 
 
 def remove_from_watchlist(movie_id):
+    if not require_sign_in():
+        return
     movie_id = int(movie_id)
     st.session_state.watchlist = [
         value for value in st.session_state.watchlist if value != movie_id
     ]
     forget_action(movie_id, store.ACTION_WATCHLIST)
-    save_session_account()
 
 
 def toggle_like(movie_id):
     """Like/unlike a movie from the details dialog."""
+    if not require_sign_in():
+        return
     movie_id = int(movie_id)
     if movie_id in st.session_state.liked:
         st.session_state.liked = [
@@ -331,8 +337,6 @@ def toggle_like(movie_id):
         st.session_state.disliked = [
             value for value in st.session_state.disliked if value != movie_id
         ]
-        if movie_id not in st.session_state.watchlist:
-            st.session_state.watchlist.append(movie_id)
         if movie_id not in st.session_state.seen:
             st.session_state.seen.append(movie_id)
         st.session_state.queue = [
@@ -340,12 +344,13 @@ def toggle_like(movie_id):
         ]
         persist_action(movie_id, store.ACTION_LIKE)
         forget_action(movie_id, store.ACTION_PASS)
-        persist_action(movie_id, store.ACTION_WATCHLIST)
-    save_session_account()
+        persist_action(movie_id, store.ACTION_SEEN)
 
 
 def toggle_dislike(movie_id):
     """Dislike/undislike a movie from the details dialog."""
+    if not require_sign_in():
+        return
     movie_id = int(movie_id)
     if movie_id in st.session_state.disliked:
         st.session_state.disliked = [
@@ -357,9 +362,6 @@ def toggle_dislike(movie_id):
         st.session_state.liked = [
             value for value in st.session_state.liked if value != movie_id
         ]
-        st.session_state.watchlist = [
-            value for value in st.session_state.watchlist if value != movie_id
-        ]
         if movie_id not in st.session_state.seen:
             st.session_state.seen.append(movie_id)
         st.session_state.queue = [
@@ -367,20 +369,27 @@ def toggle_dislike(movie_id):
         ]
         persist_action(movie_id, store.ACTION_PASS)
         forget_action(movie_id, store.ACTION_LIKE)
-        forget_action(movie_id, store.ACTION_WATCHLIST)
-    save_session_account()
+        persist_action(movie_id, store.ACTION_SEEN)
 
 
 def signed_in():
     return st.session_state.get("user")
 
 
-def user_backend():
-    """Return ``"sqlite"`` or ``"supabase"`` for the signed-in account."""
-    user = signed_in()
-    if not user:
-        return None
-    return user.get("backend", "supabase")
+def require_sign_in():
+    """True when signed in. Otherwise open the sign-in form in the sidebar."""
+    if signed_in():
+        return True
+    if store.is_configured():
+        st.session_state.auth_prompt = True
+        st.session_state.account_notice = None
+    else:
+        _notice(
+            "Sign-in is off, so likes, dislikes, and watchlist cannot be "
+            "saved yet. Add SUPABASE_URL and SUPABASE_ANON_KEY to "
+            ".streamlit/secrets.toml to turn on accounts."
+        )
+    return False
 
 
 def _notice(message):
@@ -388,9 +397,9 @@ def _notice(message):
 
 
 def persist_action(movie_id, action):
-    """Write one action to Supabase when signed in there; guests stay local."""
+    """Write one action to Supabase when signed in; guests stay local."""
     user = signed_in()
-    if not user or user_backend() != "supabase":
+    if not user:
         return
     try:
         store.save_action(user["id"], movie_id, action)
@@ -402,31 +411,28 @@ def persist_action(movie_id, action):
         )
 
 
+def persist_seen(movie_ids):
+    """Write several seen-history entries in one Supabase request."""
+    user = signed_in()
+    if not user or not movie_ids:
+        return
+    try:
+        store.save_actions(user["id"], movie_ids, store.ACTION_SEEN)
+    except Exception:
+        _notice(
+            "Could not save your history to Supabase. Run "
+            "`supabase/schema.sql` in the Supabase SQL Editor, then try again."
+        )
+
+
 def forget_action(movie_id, action):
     user = signed_in()
-    if not user or user_backend() != "supabase":
+    if not user:
         return
     try:
         store.delete_action(user["id"], movie_id, action)
     except Exception:
         _notice("Could not update Supabase. Your local change was kept.")
-
-
-def save_session_account():
-    """Persist all movie lists for a local SQLite account."""
-    user = signed_in()
-    if not user or user_backend() != "sqlite":
-        return
-    try:
-        db.save_user_state(
-            user["id"],
-            liked=st.session_state.liked,
-            disliked=st.session_state.disliked,
-            watchlist=st.session_state.watchlist,
-            seen=st.session_state.seen,
-        )
-    except Exception:
-        _notice("Could not save account data. Continuing with this session only.")
 
 
 def clear_movie_state():
@@ -452,32 +458,18 @@ def load_saved_progress():
     if not user:
         return
     try:
-        if user_backend() == "sqlite":
-            state = db.get_user_state(user["id"])
-            apply_progress(
-                {
-                    "likes": state["liked"],
-                    "passes": state["disliked"],
-                    "watchlist": state["watchlist"],
-                    "seen": state["seen"],
-                }
-            )
-        else:
-            apply_progress(store.load_progress(user["id"]))
+        apply_progress(store.load_progress(user["id"]))
         st.session_state.account_notice = None
     except Exception:
-        if user_backend() == "sqlite":
-            _notice("Could not load saved lists. Starting with an empty session.")
-        else:
-            _notice(
-                "Signed in, but saved lists could not be loaded. Run "
-                "`supabase/schema.sql` in the Supabase SQL Editor."
-            )
+        _notice(
+            "Signed in, but saved lists could not be loaded. Run "
+            "`supabase/schema.sql` in the Supabase SQL Editor."
+        )
 
 
 def clear_saved(action):
     user = signed_in()
-    if not user or user_backend() != "supabase":
+    if not user:
         return
     try:
         store.clear_action(user["id"], action)
@@ -504,6 +496,7 @@ def _do_sign_in(email, password):
         return
     _remember_user_aliases()
     st.session_state.account_notice = None
+    st.session_state.auth_prompt = False
     load_saved_progress()
     st.rerun()
 
@@ -523,48 +516,21 @@ def _do_sign_up(email, password):
     if signed_up:
         _remember_user_aliases()
         st.session_state.account_notice = None
+        st.session_state.auth_prompt = False
         load_saved_progress()
         st.rerun()
     else:
         st.info("Check your email to confirm the account, then sign in.")
 
 
-def _log_in_sqlite_user(user):
-    st.session_state.user = {
-        "id": int(user["id"]),
-        "username": str(user["username"]),
-        "email": str(user["username"]),
-        "backend": "sqlite",
-    }
-    _remember_user_aliases()
-    st.session_state.account_notice = None
-    load_saved_progress()
-
-
 def sign_out_user():
-    if user_backend() == "supabase":
-        store.sign_out()
+    store.sign_out()
     st.session_state.user = None
     st.session_state.user_id = None
     st.session_state.username = None
     st.session_state.account_notice = None
+    st.session_state.auth_prompt = False
     clear_movie_state()
-
-
-def delete_current_account():
-    user = signed_in()
-    if not user or user_backend() != "sqlite":
-        return
-    try:
-        db.delete_user(user["id"])
-    except Exception:
-        _notice("Could not delete the account.")
-    else:
-        st.session_state.user = None
-        st.session_state.user_id = None
-        st.session_state.username = None
-        st.session_state.account_notice = None
-        clear_movie_state()
 
 
 def render_account():
@@ -575,50 +541,28 @@ def render_account():
     user = signed_in()
     if user:
         with st.container(key="mf_account"):
-            if user_backend() == "sqlite":
-                st.success(f"Logged in as {user['username']}")
-                st.caption(
-                    "Likes, passes, watchlist, and seen history are saved to "
-                    "this account in local SQLite (data/moodflix.db)."
-                )
-                st.button(
-                    "Log out",
-                    key="logout_button",
-                    on_click=sign_out_user,
-                    width="stretch",
-                )
-                with st.expander("Delete account"):
-                    st.caption(
-                        "This permanently removes the account and its saved likes, "
-                        "watchlist, and seen history from this computer."
-                    )
-                    confirm_delete = st.checkbox(
-                        "I understand this cannot be undone",
-                        key="confirm_delete_account",
-                    )
-                    st.button(
-                        "Delete my account",
-                        key="delete_account_button",
-                        on_click=delete_current_account,
-                        disabled=not confirm_delete,
-                        width="stretch",
-                    )
-            else:
-                st.caption(f"Signed in as **{user['email']}**")
-                st.caption(
-                    "Likes and watchlist are saved to this account in Supabase."
-                )
-                st.button(
-                    "Sign out",
-                    key="sign_out",
-                    on_click=sign_out_user,
-                    width="stretch",
-                )
+            st.caption(f"Signed in as **{user['email']}**")
+            st.caption(
+                "Likes, dislikes, watchlist, and history are saved to this "
+                "account in Supabase."
+            )
+            st.button(
+                "Sign out",
+                key="sign_out",
+                on_click=sign_out_user,
+                width="stretch",
+            )
         return
 
     with st.container(key="mf_account"):
         if store.is_configured():
-            with st.expander("Sign in to save your lists"):
+            prompt_on = bool(st.session_state.get("auth_prompt"))
+            if prompt_on:
+                st.warning(
+                    "Sign in or create an account below to like, dislike, "
+                    "or add movies to your watchlist."
+                )
+            with st.expander("Sign in to save your lists", expanded=prompt_on):
                 email = st.text_input("Email", key="auth_email")
                 password = st.text_input(
                     "Password", type="password", key="auth_password"
@@ -633,81 +577,32 @@ def render_account():
                 ):
                     _do_sign_up(email, password)
                 st.caption(
-                    "Guest mode: lists reset when the session ends. "
-                    "Never reuse a real password here."
+                    "Sign in or create an account to like, dislike, and save "
+                    "to your watchlist. Never reuse a real password here."
                 )
             return
 
         st.caption(
-            "Guest mode: likes, passes, watchlist, and seen history are not saved."
+            "Guest mode: you can browse. Likes, dislikes, and watchlist "
+            "need a signed-in account."
         )
-        login_tab, signup_tab = st.tabs(["Log in", "Sign up"])
-        with login_tab:
-            with st.form("login_form", clear_on_submit=False):
-                login_username = st.text_input("Username", key="login_username")
-                login_password = st.text_input(
-                    "Password", type="password", key="login_password"
-                )
-                login_submitted = st.form_submit_button("Log in", width="stretch")
-            if login_submitted:
-                try:
-                    local_user = db.authenticate_user(
-                        login_username, login_password
-                    )
-                except Exception:
-                    st.error(
-                        "Account storage is unavailable (check data/ permissions). "
-                        "Guest mode still works."
-                    )
-                else:
-                    if local_user is None:
-                        st.error("Incorrect username or password.")
-                    else:
-                        _log_in_sqlite_user(local_user)
-                        st.rerun()
-        with signup_tab:
-            with st.form("signup_form", clear_on_submit=False):
-                signup_username = st.text_input(
-                    "Choose a username", key="signup_username"
-                )
-                signup_password = st.text_input(
-                    "Choose a password (6+ characters)",
-                    type="password",
-                    key="signup_password",
-                )
-                signup_confirm = st.text_input(
-                    "Confirm password", type="password", key="signup_confirm"
-                )
-                signup_submitted = st.form_submit_button(
-                    "Create account", width="stretch"
-                )
-            if signup_submitted:
-                if signup_password != signup_confirm:
-                    st.error("Passwords do not match.")
-                else:
-                    try:
-                        local_user = db.create_user(
-                            signup_username, signup_password
-                        )
-                    except ValueError as exc:
-                        st.error(str(exc))
-                    except Exception:
-                        st.error(
-                            "Could not create the account. Check that data/ is "
-                            "writable."
-                        )
-                    else:
-                        _log_in_sqlite_user(local_user)
-                        st.rerun()
+        st.caption(
+            "Supabase is not configured, so accounts are off. Add "
+            "SUPABASE_URL and SUPABASE_ANON_KEY to .streamlit/secrets.toml "
+            "to turn on cloud accounts."
+        )
 
 
 
 def refresh_queue():
     # Movies already dealt out in the deck count as seen, so a refresh
     # serves a genuinely fresh batch instead of the same top results.
+    new_seen = []
     for movie_id in st.session_state.queue:
         if movie_id not in st.session_state.seen:
             st.session_state.seen.append(movie_id)
+            new_seen.append(movie_id)
+    persist_seen(new_seen)
 
     recommendations = recommend(
         catalog,
@@ -721,7 +616,6 @@ def refresh_queue():
         personal_scores=taste_scores(catalog, st.session_state.liked),
     )
     st.session_state.queue = recommendations["movieId"].tolist()
-    save_session_account()
 
 
 def reset_queue():
@@ -730,7 +624,7 @@ def reset_queue():
 
 def clear_history():
     st.session_state.seen = []
-    save_session_account()
+    clear_saved(store.ACTION_SEEN)
 
 
 def set_mood(mood):
@@ -827,6 +721,11 @@ def show_movie_details():
     movie_id = int(movie["movieId"])
     is_liked = movie_id in st.session_state.liked
     is_disliked = movie_id in st.session_state.disliked
+    if not signed_in() and st.session_state.get("auth_prompt"):
+        st.warning(
+            "Sign in or create an account in the sidebar to like, "
+            "dislike, or add movies to your watchlist."
+        )
     like_col, dislike_col, watch_col = st.columns(3)
     with like_col:
         st.button(
@@ -838,7 +737,7 @@ def show_movie_details():
             help=(
                 "Remove from liked movies."
                 if is_liked
-                else "Like this movie and add it to your watchlist."
+                else "Like this movie."
             ),
         )
     with dislike_col:
@@ -1023,8 +922,8 @@ if page == "Home":
         (
             "02",
             "Like or pass",
-            "Swipe through a fresh personalized deck. Liked movies move straight "
-            "to your watchlist and sharpen the model.",
+            "Swipe through a fresh personalized deck. Liked movies sharpen "
+            "the model and go to your Liked list.",
         ),
         (
             "03",
@@ -1144,7 +1043,7 @@ elif page == "Discover":
             st.session_state.seen = []
             st.session_state.queue = []
             clear_saved(store.ACTION_PASS)
-            save_session_account()
+            clear_saved(store.ACTION_SEEN)
             st.rerun()
     else:
         current_id = st.session_state.queue[0]
@@ -1180,9 +1079,16 @@ elif page == "Discover":
         if taste is not None:
             taste_meter(taste, "Model taste match")
 
+        if not signed_in() and st.session_state.get("auth_prompt"):
+            st.warning(
+                "Sign in or create an account in the sidebar to like or "
+                "pass movies."
+            )
         like_col, pass_col, refresh_col = st.columns([1, 1, 2])
         with like_col:
             if st.button("👍 Like", width="stretch"):
+                if not require_sign_in():
+                    st.rerun()
                 if current_id not in st.session_state.liked:
                     st.session_state.liked.append(current_id)
                 if current_id in st.session_state.disliked:
@@ -1195,18 +1101,19 @@ elif page == "Discover":
                 if current_id not in st.session_state.seen:
                     st.session_state.seen.append(current_id)
                 persist_action(current_id, store.ACTION_LIKE)
-                add_to_watchlist(current_id)
-                save_session_account()
+                persist_action(current_id, store.ACTION_SEEN)
                 st.session_state.queue.pop(0)
                 st.rerun()
         with pass_col:
             if st.button("👎 Pass", width="stretch"):
+                if not require_sign_in():
+                    st.rerun()
                 if current_id not in st.session_state.disliked:
                     st.session_state.disliked.append(current_id)
                 if current_id not in st.session_state.seen:
                     st.session_state.seen.append(current_id)
                 persist_action(current_id, store.ACTION_PASS)
-                save_session_account()
+                persist_action(current_id, store.ACTION_SEEN)
                 st.session_state.queue.pop(0)
                 st.rerun()
         with refresh_col:
@@ -1351,8 +1258,8 @@ elif page == "My Movies":
         )
         if watchlist.empty:
             st.info(
-                "Your watchlist is empty. Like movies in Discover or add one "
-                "from Search or a details dialog."
+                "Your watchlist is empty. Open a movie from Discover, Search, "
+                "or a details dialog and choose Add to watchlist."
             )
         else:
             st.caption(
@@ -1395,7 +1302,6 @@ elif page == "My Movies":
                         ]
                         for movie_id in remove_ids:
                             forget_action(movie_id, store.ACTION_WATCHLIST)
-                        save_session_account()
                         st.rerun()
 
     with liked_tab:
@@ -1654,11 +1560,10 @@ elif page == "About":
 
     st.subheader("Ethics")
     st.info(
-        "Recommendations are suggestions, not judgments. Guest mode keeps likes "
-        "and watchlists in the current session only. When Supabase accounts are "
-        "configured, only your email and movie ids are stored there and only you "
-        "can read them; otherwise accounts and lists stay on this computer in "
-        "data/moodflix.db with salted password hashes."
+        "Recommendations are suggestions, not judgments. You need an account to "
+        "like, dislike, or save movies to your watchlist. When you sign in, only "
+        "your email and movie ids are stored in Supabase, and only you can read "
+        "them."
     )
     st.caption(
         "Optional camera mood detection reads a single photo on this machine "

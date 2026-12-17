@@ -1,8 +1,8 @@
-"""Optional Supabase accounts and saved likes/watchlist.
+"""Optional Supabase accounts and saved lists.
 
 Guest mode is the default. When ``SUPABASE_URL`` and ``SUPABASE_ANON_KEY``
-are configured, users can sign up and their likes, passes, and watchlist are
-stored in Postgres and restored on the next sign-in.
+are configured, users can sign up and their likes, passes, watchlist, and seen
+history are stored in Postgres and restored on the next sign-in.
 
 The module never raises at import time and never blocks the app: if the
 ``supabase`` package is missing, the project is not configured, or the tables
@@ -24,6 +24,7 @@ CLIENT_KEY = "supabase_client"
 ACTION_LIKE = "like"
 ACTION_PASS = "pass"
 ACTION_WATCHLIST = "watchlist"
+ACTION_SEEN = "seen"
 
 
 def _setting(name):
@@ -101,7 +102,7 @@ def sign_out():
 
 
 def load_progress(user_id):
-    """Return ``{"likes": [...], "passes": [...], "watchlist": [...]}``."""
+    """Return ``{"likes", "passes", "watchlist", "seen"}`` movie id lists."""
     rows = (
         client()
         .table("movie_actions")
@@ -112,7 +113,7 @@ def load_progress(user_id):
         .data
         or []
     )
-    likes, passes, watchlist = [], [], []
+    likes, passes, watchlist, seen = [], [], [], []
     for row in rows:
         action = row.get("action")
         movie_id = int(row["movie_id"])
@@ -122,11 +123,18 @@ def load_progress(user_id):
             passes.append(movie_id)
         elif action == ACTION_WATCHLIST:
             watchlist.append(movie_id)
-    return {"likes": likes, "passes": passes, "watchlist": watchlist}
+        elif action == ACTION_SEEN:
+            seen.append(movie_id)
+    return {
+        "likes": likes,
+        "passes": passes,
+        "watchlist": watchlist,
+        "seen": seen,
+    }
 
 
 def save_action(user_id, movie_id, action):
-    """Idempotently record one like, pass, or watchlist entry."""
+    """Idempotently record one like, pass, watchlist, or seen entry."""
     (
         client()
         .table("movie_actions")
@@ -138,6 +146,26 @@ def save_action(user_id, movie_id, action):
             },
             on_conflict="user_id,movie_id,action",
         )
+        .execute()
+    )
+
+
+def save_actions(user_id, movie_ids, action):
+    """Idempotently record several entries in one request."""
+    rows = [
+        {
+            "user_id": user_id,
+            "movie_id": int(movie_id),
+            "action": action,
+        }
+        for movie_id in dict.fromkeys(int(value) for value in movie_ids)
+    ]
+    if not rows:
+        return
+    (
+        client()
+        .table("movie_actions")
+        .upsert(rows, on_conflict="user_id,movie_id,action")
         .execute()
     )
 
