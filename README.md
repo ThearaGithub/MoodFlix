@@ -25,7 +25,7 @@ MoodFlix learns from the movies you like, blends content similarity, rating qual
 - TMDB movie posters with a graceful fallback
 - Model insights, predicted-vs-actual scatter plot, and catalog statistics
 - Guest session-only preferences (nothing saved, no tracking)
-- Optional accounts: Supabase email accounts for multi-device use, or local SQLite accounts with salted password hashes when Supabase is not configured
+- Supabase email accounts that save likes, dislikes, watchlist, and history in the cloud
 
 ## Preview
 
@@ -46,7 +46,7 @@ Stills live in `assets/`: `home.png`, `discover.png`, `model.png`, `insights.png
 - Altair
 - BeautifulSoup
 - MovieLens Latest Small dataset
-- Supabase (optional accounts) and SQLite via Python's standard library (local fallback)
+- Supabase (cloud accounts and saved lists)
 
 ## Project Structure
 
@@ -79,11 +79,10 @@ MoodFlix/
 │   └── schema.sql
 ├── tests/
 │   ├── test_app.py
-│   └── test_db.py
+│   └── test_store.py
 ├── requirements-vision.txt
 └── src/
     ├── data_loader.py
-    ├── db.py
     ├── extras.py
     ├── model.py
     ├── mood.py
@@ -114,15 +113,18 @@ The MovieLens data is included. To re-download it:
 python scripts/download_data.py
 ```
 
-### Accounts (optional)
+### Accounts (Supabase)
 
-Guest mode works with no setup: likes, passes, watchlist, and seen history stay
-in the current session only.
+Guest mode works with no setup, but likes, dislikes, and the watchlist need an
+account. The Like, Dislike, and watchlist buttons and the Discover Like/Pass
+buttons stay clickable for guests. A click shows a short warning above those
+buttons, opens the sign-in / sign-up form in the sidebar, and does not save the
+action.
 
-**Supabase accounts.** To let people keep their lists across sessions and
-devices, create a free Supabase project, run `supabase/schema.sql` in its SQL
-Editor, and add the project URL and publishable/anon key to
-`.streamlit/secrets.toml`:
+**Supabase accounts** save likes, dislikes, watchlist, and history in the cloud
+so they survive restarts and work on other devices. Create a free Supabase
+project, run `supabase/schema.sql` in its SQL Editor, and add the project URL and
+publishable/anon key to `.streamlit/secrets.toml` (or set them as env vars):
 
 ```toml
 SUPABASE_URL = "https://your-project.supabase.co"
@@ -133,16 +135,9 @@ The app never needs the `service_role` key. Row-level security in the schema
 means each signed-in user can only read and write their own rows. Supabase
 Auth email/password is used for sign-up and sign-in; keep email confirmation
 off for demos, otherwise the app asks the user to confirm their email first.
-**Use Supabase for deployment** — a local SQLite file is not shared across
-Streamlit Cloud instances.
 
-**Local SQLite accounts.** When Supabase is not configured, the sidebar offers
-username/password **Log in** and **Sign up** tabs backed by Python's built-in
-`sqlite3` module. Account data lives in `data/moodflix.db` (gitignored, created
-on first use). Passwords are stored only as salted PBKDF2 hashes. Logged-in
-accounts save liked, disliked, watchlist, and seen history; **Log out** returns
-to Guest mode, and **Delete my account** removes the account and its rows.
-Guest mode never reads or writes this database.
+If Supabase is not configured, accounts are off and the sidebar says so; guest
+mode still works. There is no local SQLite account fallback.
 
 Poster data is optional. To generate the cached TMDB posters, copy
 `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, add your TMDB
@@ -233,7 +228,7 @@ The **My Movies** page has three tabs:
 
 Poster rows become swipeable horizontal strips on narrow screens, and the theme
 includes visible keyboard focus outlines. Guest activity lives in the current
-session only. Logged-in accounts persist the lists supported by their backend.
+session only. Signed-in accounts save all lists to Supabase.
 
 ## Camera Mood Detection (optional)
 
@@ -280,12 +275,16 @@ Remove from watchlist** actions side by side, and a **You may like** grid of
 four model picks that can be clicked through to their own details. Every
 section has a graceful fallback.
 
-- **Like** adds the movie to Liked, Watchlist, and History, removes it from
-  Disliked and the current deck, and updates recommendations. **Unlike** removes
-  it from Liked only.
-- **Dislike** adds the movie to Disliked and History, removes it from Liked and
-  Watchlist, and avoids it in future recommendations. **Remove dislike** clears
-  only Disliked.
+- Like, Dislike, and watchlist actions need a signed-in account. When a guest
+  clicks one, the sidebar sign-in / sign-up form opens with a warning and the
+  action does nothing.
+- **Like** adds the movie to Liked and History, removes it from Disliked and
+  the current deck, and updates recommendations. It does not change the
+  watchlist. **Unlike** removes it from Liked only.
+- **Dislike** adds the movie to Disliked and History, removes it from Liked,
+  and avoids it in future recommendations. It does not change the watchlist.
+  **Remove dislike** clears only Disliked.
+- **Add to watchlist** / **Remove from watchlist** changes the watchlist only.
 - The predicted rating is a soft estimate — about 0.8 stars of average error —
   built from the MovieLens users who share your liked movies; before your first
   like it falls back to the movie's own rating bias.

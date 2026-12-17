@@ -5,10 +5,17 @@
 create table if not exists public.movie_actions (
     user_id    uuid    not null references auth.users (id) on delete cascade,
     movie_id   integer not null,
-    action     text    not null check (action in ('like', 'pass', 'watchlist')),
+    action     text    not null check (action in ('like', 'pass', 'watchlist', 'seen')),
     created_at timestamptz not null default now(),
     primary key (user_id, movie_id, action)
 );
+
+-- Existing tables created before history was stored need the new action.
+alter table public.movie_actions
+    drop constraint if exists movie_actions_action_check;
+alter table public.movie_actions
+    add constraint movie_actions_action_check
+    check (action in ('like', 'pass', 'watchlist', 'seen'));
 
 create index if not exists movie_actions_user_id_idx
     on public.movie_actions (user_id);
