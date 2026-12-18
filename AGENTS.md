@@ -2,7 +2,7 @@
 
 ## Run and verify
 
-- Install with `pip install -r requirements.txt` (Python 3.11+). Camera extras are separate: `pip install -r requirements-vision.txt` (large TensorFlow download, optional).
+- Install with `pip install -r requirements.txt` (Python 3.11+). Camera extras (`deepface`, `opencv-python-headless`, `tf-keras`) are included in `requirements.txt` and also listed in `requirements-vision.txt`.
 - Run from the repo root: `python -m streamlit run app.py`. Do not run `python app.py`.
 - Health check: `(Invoke-WebRequest http://localhost:8501/_stcore/health).Content` must return `ok`. Reuse a healthy server on 8501; restart after changing `src/` because imported modules stay cached.
 - Tests use the standard library plus `streamlit.testing.v1.AppTest`:

@@ -2,6 +2,8 @@
 
 Mood-first movie discovery built with Streamlit, Pandas, and NumPy.
 
+**Live Demo:** https://moodflix-nzcb8zx4aetxgbqbs2suqv.streamlit.app/
+
 MoodFlix learns from the movies you like, blends content similarity, rating quality, popularity, collaborative signals, and mood match, then serves a swipeable shortlist with a Netflix-inspired red-and-black theme.
 
 ## Features
@@ -241,15 +243,9 @@ default, so the browser asks for camera access when Discover loads — nothing i
 captured or analysed until you press **Take Photo** or upload a photo, and
 denying access leaves the rest of the page fully usable.
 
-The camera needs the optional extras:
-
-```bash
-pip install -r requirements-vision.txt
-```
-
-That pulls in TensorFlow, so it is a large download (roughly 600 MB) and is
-kept out of `requirements.txt`; the app runs normally without it and the panel
-shows an install hint instead.
+The camera uses `deepface`, `opencv-python-headless`, and `tf-keras`, which
+are now included in `requirements.txt` (and also listed in `requirements-vision.txt`).
+They are lazy-loaded only when a photo is analysed, so the app stays light until used.
 
 The preview and the captured photo are mirrored, like a bathroom mirror, so
 the image matches what you see in the camera. The mirror is a display effect
