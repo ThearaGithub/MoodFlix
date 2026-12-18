@@ -5,3 +5,6 @@ altair
 certifi
 beautifulsoup4
 supabase
+deepface
+opencv-python-headless
+tf-keras
